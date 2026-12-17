@@ -172,3 +172,49 @@ class DashboardPageTests(TestCase):
         self.assertContains(res, "Quick fault repairs")
         csv = self.client.get(reverse("survey:dashboard_export")).content.decode("utf-8-sig")
         self.assertIn("Overall SSI (0-100),All,75.0,1", csv)
+
+
+class SurveySessionTests(TestCase):
+    def start(self):
+        self.client.post(reverse("survey:start"),
+                         {"email": "tester@example.com", "consent": "yes", "device_id": "a" * 32})
+
+    def test_ending_a_survey_keeps_staff_signed_in(self):
+        staff = User.objects.create_user("staff", password="x", is_staff=True)
+        self.client.force_login(staff)
+        self.start()
+        res = self.client.post(reverse("survey:section", args=["A"]), {"A1": "under18"})
+        self.assertRedirects(res, reverse("survey:ineligible"))
+        # The survey's own data is gone ...
+        for key in ("pid", "answers", "drafts", "started", "device_hash"):
+            self.assertNotIn(key, self.client.session)
+        # ... but the staff login is not.
+        self.assertEqual(self.client.get(reverse("survey:dashboard")).status_code, 200)
+
+    def part_a(self, a4):
+        from . import questions as Q
+        return {"A1": "25-34", "A2": "Harare", "A3": Q.DEPOTS[0][1][0], "A4": a4}
+
+    def test_changed_respondent_type_applies_at_once(self):
+        self.start()
+        sec = lambda L: reverse("survey:section", args=[L])
+        self.assertRedirects(self.client.post(sec("A"), self.part_a("domestic")), sec("B"))
+
+        # Back on Part A, A4 is changed to a stakeholder type and autosaved.
+        res = self.client.post(reverse("survey:save", args=["A"]), self.part_a("regulator"))
+        self.assertTrue(res.json()["route_changed"])
+        # The customer page now sends them back to Part A to confirm ...
+        self.assertRedirects(self.client.get(sec("B")), sec("A"))
+        # ... and Next takes them to the stakeholder questions.
+        self.assertRedirects(self.client.post(sec("A"), self.part_a("regulator")), sec("D"))
+        self.assertRedirects(self.client.get(sec("B")), sec("D"))
+
+    def test_business_customers_also_get_part_c(self):
+        self.start()
+        sec = lambda L: reverse("survey:section", args=[L])
+        self.assertRedirects(self.client.post(sec("A"), self.part_a("mining")), sec("B"))
+        self.assertEqual(self.client.session["answers"]["A"]["A4"], "mining")
+        from . import questions as Q
+        self.assertEqual(Q.route_for("mining"), ["A", "B", "C", "E"])
+        self.assertEqual(Q.route_for("domestic"), ["A", "B", "E"])
+        self.assertEqual(Q.route_for("media"), ["A", "D", "E"])

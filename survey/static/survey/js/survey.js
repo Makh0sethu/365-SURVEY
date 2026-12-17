@@ -196,8 +196,14 @@
     var done = Array.from(dirtySets); dirtySets.clear();
     fetch(form.dataset.saveUrl, { method: "POST", body: new FormData(form), credentials: "same-origin", headers: { "X-Requested-With": "fetch" } })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(function () {
-        done.forEach(function (s) { var st = q(s, ".qset-status"); st.textContent = "Saved"; st.style.color = ""; });
+      .then(function (data) {
+        done.forEach(function (s) {
+          var st = q(s, ".qset-status");
+          // A changed "Which best describes you?" changes the questions that follow.
+          var routeNote = data.route_changed && s.querySelector("input[name=A4]");
+          st.textContent = routeNote ? "Saved. Press Next to update the next questions" : "Saved";
+          st.style.color = "";
+        });
       })
       .catch(function () {
         done.forEach(function (s) { var st = q(s, ".qset-status"); st.textContent = "Not saved yet"; st.style.color = "var(--warning-800)"; });

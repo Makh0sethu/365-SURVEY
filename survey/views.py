@@ -51,6 +51,17 @@ def remember_device(response, device_id):
     return response
 
 
+# Session keys that belong to one respondent's survey. Ending a survey removes
+# only these, so a staff member testing the survey stays signed in to the admin.
+SURVEY_KEYS = ("pid", "device_hash", "answers", "drafts", "started")
+
+
+def end_survey(request):
+    for key in SURVEY_KEYS:
+        request.session.pop(key, None)
+    request.session.cycle_key()
+
+
 def saved(request):
     return request.session.setdefault("answers", {})
 
@@ -59,9 +70,17 @@ def drafts(request):
     return request.session.setdefault("drafts", {})
 
 
+def pending_a4(request):
+    """A changed A4 answer that has been autosaved on Part A but not yet submitted."""
+    if "A" not in saved(request):
+        return None
+    draft = drafts(request).get("A", {}).get("A4")
+    return draft if draft and draft != saved(request)["A"].get("A4") else None
+
+
 def current_route(request):
-    a = saved(request).get("A", {})
-    a4 = a.get("A4")
+    # A changed A4 counts straight away, even before Part A is submitted again.
+    a4 = pending_a4(request) or saved(request).get("A", {}).get("A4")
     # Until A4 is answered, count progress as the shortest (domestic) path.
     return Q.route_for(a4) if a4 else Q.SEGMENTS["domestic"]["sections"]
 
@@ -115,6 +134,10 @@ def section_access(request, letter):
         return redirect("survey:landing")
     if not request.session.get("pid"):
         return redirect("survey:start")
+    # A4 was changed on Part A: the parts after it may differ now, so send the
+    # respondent back to Part A to confirm with Next before going on.
+    if letter != "A" and pending_a4(request):
+        return redirect("survey:section", letter="A")
     route = current_route(request) if saved(request).get("A") else ["A"]
     done = set(saved(request))
     first_open = next((L for L in route if L not in done), route[-1])
@@ -223,7 +246,8 @@ def save_draft(request, letter):
     values, _ = read_section(Q.section(letter), request.POST)
     drafts(request)[letter] = values
     request.session.modified = True
-    return JsonResponse({"ok": True, "saved_at": timezone.localtime().strftime("%H:%M")})
+    return JsonResponse({"ok": True, "saved_at": timezone.localtime().strftime("%H:%M"),
+                         "route_changed": letter == "A" and bool(pending_a4(request))})
 
 
 def _accept_section(request, letter, values):
@@ -232,7 +256,7 @@ def _accept_section(request, letter, values):
     if letter == "A" and values.get("A1") == "under18":
         Participant.objects.filter(pk=request.session["pid"]).update(
             status="ineligible", finished_at=timezone.now())
-        request.session.flush()
+        end_survey(request)
         return redirect("survey:ineligible")
 
     answers[letter] = values
@@ -274,7 +298,7 @@ def _finish(request):
         ContactRequest.objects.create(response=resp, **contact)
     Participant.objects.filter(pk=request.session["pid"]).update(
         status="completed", finished_at=timezone.now())
-    request.session.flush()
+    end_survey(request)
     return redirect("survey:thanks")
 
 
